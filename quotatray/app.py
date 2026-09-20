@@ -54,7 +54,7 @@ def parse_args(argv):
 
 
 class TrayApp:
-    def __init__(self, qapp, settings: Settings, secrets: SecretStore, demo: bool):
+    def __init__(self, qapp, settings: Settings, secrets: SecretStore, demo: bool, smoke: bool = False):
         from PySide6.QtCore import QTimer
         from PySide6.QtGui import QAction
         from PySide6.QtWidgets import QMenu, QSystemTrayIcon
@@ -67,6 +67,7 @@ class TrayApp:
         self.settings = settings
         self.secrets = secrets
         self.demo = demo
+        self.smoke = smoke
 
         factory = None
         if demo:
@@ -113,7 +114,9 @@ class TrayApp:
         self.vm.items_changed.connect(self._update_tooltip)
         self._sync_startup_action()
 
+        t0 = time.monotonic()
         self.tray.show()
+        log.info("tray shown in %.0f ms", (time.monotonic() - t0) * 1000)
         QTimer.singleShot(200, self._after_start)
 
     # -- startup ---------------------------------------------------------------
@@ -181,10 +184,18 @@ class TrayApp:
     # -- feedback ------------------------------------------------------------------
 
     def _notify(self, title: str, body: str) -> None:
+        from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QSystemTrayIcon
 
         log.info("alert: %s — %s", title, body)
-        self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Warning, 8000)
+        if self.smoke:
+            # Shell_NotifyIcon blocks for seconds on headless CI runners (no taskbar).
+            return
+        # Deferred so a slow/blocked toast can never hold up the panel update
+        # that follows the alert in the same result handler.
+        QTimer.singleShot(
+            0, lambda: self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Warning, 8000)
+        )
 
     def _update_tooltip(self) -> None:
         worst = self.vm.min_remaining()
@@ -239,7 +250,7 @@ def _run_smoke(qapp, app: TrayApp, png_path: str) -> int:
             QTimer.singleShot(50, qapp.quit)
 
     def watchdog():
-        if state["code"] != 0 and time.monotonic() - started > 15:
+        if not state["rendered"] and time.monotonic() - started > 60:
             log.error("smoke: timed out waiting for data")
             state["code"] = 2
             qapp.quit()
@@ -287,7 +298,7 @@ def main(argv=None) -> int:
     secrets = SecretStore(settings)
     log.info("config: %s | log: %s | secrets backend: %s", settings.path, log_path, secrets.backend_name)
 
-    app = TrayApp(qapp, settings, secrets, demo=args.demo or smoke)
+    app = TrayApp(qapp, settings, secrets, demo=args.demo or smoke, smoke=smoke)
     if smoke:
         return _run_smoke(qapp, app, args.smoke)
     return qapp.exec()
