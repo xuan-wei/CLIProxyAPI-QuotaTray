@@ -1,0 +1,143 @@
+"""Per-account card and per-window progress rows (QuotaRowView port)."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QProgressBar,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.models import QuotaItem, QuotaWindow
+from .styles import STATUS_COLORS, progress_qss, provider_badge_qss
+
+
+class WindowRow(QWidget):
+    def __init__(self, window: QuotaWindow, parent: QWidget | None = None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(3)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        label = QLabel(window.label)
+        label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        top.addWidget(label)
+        if window.detail:
+            detail = QLabel(window.detail)
+            detail.setObjectName("Muted")
+            top.addWidget(detail)
+        value = QLabel("—" if window.remaining_percent is None else f"{window.remaining_percent:.0f}%")
+        value.setStyleSheet(f"font-weight: 600; color: {STATUS_COLORS[window.status]};")
+        top.addWidget(value)
+        layout.addLayout(top)
+
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(int(round(window.remaining_percent or 0)))
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        bar.setStyleSheet(progress_qss(window.status))
+        layout.addWidget(bar)
+
+        if window.reset_at:
+            reset = QLabel(f"重置: {window.reset_at}")
+            reset.setObjectName("Muted")
+            layout.addWidget(reset)
+
+
+class AccountRow(QFrame):
+    refresh_requested = Signal(str)
+    hide_requested = Signal(str)
+    move_requested = Signal(str, int)
+
+    def __init__(self, item: QuotaItem, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("AccountRow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_menu)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(4)
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        badge = QLabel(item.provider_name)
+        badge.setStyleSheet(provider_badge_qss(item.provider))
+        head.addWidget(badge)
+
+        name = QLabel(item.account or item.name or "(unnamed)")
+        name.setObjectName("AccountName")
+        name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        head.addWidget(name)
+
+        if item.plan:
+            plan = QLabel(str(item.plan))
+            plan.setObjectName("PlanBadge")
+            plan.setToolTip("套餐")
+            head.addWidget(plan)
+
+        refresh = QToolButton()
+        refresh.setText("↻")
+        refresh.setToolTip("刷新此账号")
+        refresh.setAutoRaise(True)
+        refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh.clicked.connect(lambda: self.refresh_requested.emit(item.key))
+        head.addWidget(refresh)
+        layout.addLayout(head)
+
+        if item.is_error:
+            err = QLabel(f"错误: {item.error or 'unknown'}")
+            err.setObjectName("ErrorText")
+            err.setWordWrap(True)
+            layout.addWidget(err)
+            return
+
+        if not item.windows:
+            none = QLabel("没有额度窗口数据")
+            none.setObjectName("Muted")
+            layout.addWidget(none)
+        for w in item.windows:
+            layout.addWidget(WindowRow(w))
+
+        if item.extra:
+            extra = QLabel(f"{item.extra.label}: {item.extra.used} / {item.extra.limit}")
+            extra.setObjectName("Muted")
+            layout.addWidget(extra)
+
+        if item.last_error:
+            stale = QLabel(f"上次刷新失败，显示旧数据: {item.last_error}")
+            stale.setObjectName("StaleText")
+            stale.setWordWrap(True)
+            layout.addWidget(stale)
+
+    def _show_menu(self, pos) -> None:
+        menu = QMenu(self)
+        key = self.item.key
+        act_refresh = QAction("刷新此账号", menu)
+        act_refresh.triggered.connect(lambda: self.refresh_requested.emit(key))
+        act_up = QAction("上移", menu)
+        act_up.triggered.connect(lambda: self.move_requested.emit(key, -1))
+        act_down = QAction("下移", menu)
+        act_down.triggered.connect(lambda: self.move_requested.emit(key, 1))
+        act_hide = QAction("隐藏此账号", menu)
+        act_hide.triggered.connect(lambda: self.hide_requested.emit(key))
+        menu.addAction(act_refresh)
+        menu.addSeparator()
+        menu.addAction(act_up)
+        menu.addAction(act_down)
+        menu.addSeparator()
+        menu.addAction(act_hide)
+        menu.exec(self.mapToGlobal(pos))
