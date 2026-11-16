@@ -11,6 +11,7 @@ Keep this file in sync with the QuotaDashboard source when providers change.
 
 import asyncio
 import json
+import math
 import time
 from datetime import datetime, timezone
 
@@ -40,7 +41,6 @@ CLAUDE_USAGE_WINDOW_KEYS = [
     ("seven_day_opus", "7天 Opus"),
     ("seven_day_sonnet", "7天 Sonnet"),
     ("seven_day_cowork", "7天 Cowork"),
-    ("iguana_necktie", "Iguana Necktie"),
 ]
 
 ANTIGRAVITY_QUOTA_URLS = [
@@ -133,11 +133,110 @@ def _format_reset_time(value):
         try:
             dt = datetime.fromtimestamp(n / 1000, tz=timezone.utc)
             return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-        except (OSError, ValueError):
+        except (OSError, ValueError, OverflowError):
             return None
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+def _finite_numeric(value):
+    """Return finite JSON numeric values, excluding bool and numeric strings."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if isinstance(value, int) or math.isfinite(value) else None
+
+
+def _is_dollar_pool(window):
+    return isinstance(window, dict) and any(
+        window.get(key) is not None
+        for key in ("limit_dollars", "used_dollars", "remaining_dollars")
+    )
+
+
+def parse_claude_windows(usage_body):
+    """Parse Claude usage windows, including the new Fable weekly limit.
+
+    This is deliberately pure and tolerant of malformed JSON-shaped data so it
+    can be exercised without making an API request.
+    """
+    if not isinstance(usage_body, dict):
+        return []
+
+    windows = []
+    for key, label in CLAUDE_USAGE_WINDOW_KEYS:
+        window = usage_body.get(key)
+        if not isinstance(window, dict):
+            continue
+        utilization = _finite_numeric(_num(window.get("utilization")))
+        if utilization is None:
+            continue
+        windows.append({
+            "label": label,
+            "used_percent": round(utilization, 1),
+            "remaining_percent": round(max(0, min(100, 100 - utilization)), 1),
+            "reset_at": _format_reset_time(window.get("resets_at")),
+        })
+
+    limits = usage_body.get("limits")
+    fable_candidates = []
+    if isinstance(limits, list):
+        for limit in limits:
+            if not isinstance(limit, dict):
+                continue
+            kind = limit.get("kind")
+            scope = limit.get("scope")
+            model = scope.get("model") if isinstance(scope, dict) else None
+            display_name = model.get("display_name") if isinstance(model, dict) else None
+            if not isinstance(kind, str) or not isinstance(display_name, str):
+                continue
+            if kind.strip().lower() != "weekly_scoped":
+                continue
+            if display_name.strip().lower() not in ("fable", "fable 5"):
+                continue
+            percent = _finite_numeric(limit.get("percent"))
+            if percent is None:
+                continue
+            fable_candidates.append((limit, percent))
+
+    legacy = usage_body.get("iguana_necktie")
+    if isinstance(legacy, dict):
+        legacy_utilization = _finite_numeric(_num(legacy.get("utilization")))
+        if _is_dollar_pool(legacy):
+            # Dollar pools retain their established percentage window; they are
+            # never renamed to Fable and are intentionally not deduplicated.
+            if legacy_utilization is not None:
+                windows.append({
+                    "label": "Iguana Necktie",
+                    "used_percent": round(legacy_utilization, 1),
+                    "remaining_percent": round(max(0, min(100, 100 - legacy_utilization)), 1),
+                    "reset_at": _format_reset_time(legacy.get("resets_at")),
+                })
+        elif not fable_candidates and legacy_utilization is not None:
+            # Only a non-dollar legacy pool can serve as the old Fable fallback.
+            windows.append({
+                "id": "seven-day-fable",
+                "label": "Fable 5 周限额",
+                "used_percent": round(legacy_utilization, 1),
+                "remaining_percent": round(max(0, min(100, 100 - legacy_utilization)), 1),
+                "reset_at": _format_reset_time(legacy.get("resets_at")),
+            })
+
+    if fable_candidates:
+        selected, percent = next(
+            ((limit, percent) for limit, percent in fable_candidates
+             if limit.get("is_active") is True),
+            fable_candidates[0],
+        )
+        windows.append({
+            "id": "seven-day-fable",
+            "label": "Fable 5 周限额",
+            "used_percent": round(percent, 1),
+            "remaining_percent": round(max(0, min(100, 100 - percent)), 1),
+            "reset_at": _format_reset_time(selected.get("resets_at")),
+        })
+
+    return windows
 
 
 def _format_unix_seconds(ts):
@@ -346,25 +445,10 @@ class QuotaFetcher:
             return self._error_result("claude", f, f"HTTP {status_code}")
 
         usage_body = _parse_json_or_obj(usage_result.get("body") or usage_result.get("bodyText"))
-        if not usage_body:
+        if not isinstance(usage_body, dict) or not usage_body:
             return self._error_result("claude", f, "Empty usage response")
 
-        windows = []
-        for key, label in CLAUDE_USAGE_WINDOW_KEYS:
-            w = usage_body.get(key)
-            if not w or not isinstance(w, dict):
-                continue
-            utilization = _num(w.get("utilization"))
-            if utilization is None:
-                continue
-            used_pct = utilization
-            reset_label = _format_reset_time(w.get("resets_at"))
-            windows.append({
-                "label": label,
-                "used_percent": round(used_pct, 1),
-                "remaining_percent": round(max(0, min(100, 100 - used_pct)), 1),
-                "reset_at": reset_label,
-            })
+        windows = parse_claude_windows(usage_body)
 
         plan_type = None
         profile_body = None
