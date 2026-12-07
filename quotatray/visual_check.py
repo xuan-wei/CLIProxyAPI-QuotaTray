@@ -12,8 +12,14 @@ def run_visual_check(qapp, app, directory):
     output.mkdir(parents=True, exist_ok=True)
     result = {"code": 2, "started": False}
 
-    def save(widget, name):
+    def settle():
+        # Wait for deferred layout requests after theme/size changes before grabbing.
         qapp.processEvents()
+        QTest.qWait(80)
+        qapp.processEvents()
+
+    def save(widget, name):
+        settle()
         if not widget.grab().save(str(output / name)):
             raise RuntimeError(f"Could not save {name}")
 
@@ -32,6 +38,37 @@ def run_visual_check(qapp, app, directory):
             bar.setValue(0)
             panel.resize(320, 520)
             save(panel, "panel-narrow.png")
+            from PySide6.QtGui import QPalette, QColor
+            from .ui.styles import panel_qss
+            from .ui.icons import vector_icon
+            # Also render dark mode without changing the user's OS preference.
+            original_palette = qapp.palette()
+            dark_palette = QPalette(original_palette)
+            dark_palette.setColor(QPalette.ColorRole.Window, QColor("#151b23"))
+            qapp.setPalette(dark_palette)
+            panel.setStyleSheet(panel_qss())
+            panel.rebuild()
+            panel.resize(420, 640)
+            settle()
+            bar.setValue(bar.maximum())
+            save(panel, "panel-dark.png")
+            qapp.setPalette(original_palette)
+            panel.setStyleSheet(panel_qss())
+            panel.rebuild()
+            # Transparent tray pixels and both taskbar backgrounds, at 100/150/200%.
+            from PySide6.QtGui import QPixmap, QPainter
+            canvas = QPixmap(320, 120)
+            canvas.fill(QColor("#f3f5f7"))
+            painter = QPainter(canvas)
+            painter.fillRect(0, 60, 320, 60, QColor("#151b23"))
+            for y, color in [(0, "#243448"), (60, "#edf4fc")]:
+                icon = vector_icon("gauge", color)
+                for x, size in [(24, 16), (100, 24), (200, 32)]:
+                    pixels = icon.pixmap(size, size).toImage()
+                    assert pixels.pixelColor(0, 0).alpha() == 0
+                    painter.drawImage(x, y + 12, pixels)
+            painter.end()
+            assert canvas.save(str(output / "tray-icons.png"))
             panel.hide()
 
             from .ui.settings_dialog import SettingsDialog, SiteDialog

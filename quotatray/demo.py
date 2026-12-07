@@ -51,11 +51,13 @@ _SAMPLE = [
         "provider": "antigravity",
         "account": "dave@example.com",
         "name": "antigravity-dave.json",
-        "plan": "Cloud Code",
+        "plan": "Ultra Lite",
         "status": "success",
         "windows": [
-            {"label": "Claude/GPT", "used_percent": 40.0, "remaining_percent": 60.0, "reset_at": None},
-            {"label": "Gemini 3 Pro", "used_percent": 5.0, "remaining_percent": 95.0, "reset_at": None},
+            {"group": "Gemini 模型", "label": "5小时限额", "used_percent": 30, "remaining_percent": 70, "reset_at": "2026-09-20 14:00:00 UTC"},
+            {"group": "Gemini 模型", "label": "周限额", "used_percent": 8, "remaining_percent": 92, "reset_at": "2026-09-24 09:00:00 UTC"},
+            {"group": "Claude 和 GPT 模型", "label": "5小时限额", "used_percent": 0, "remaining_percent": 100, "reset_at": None, "shows_quota_available": True},
+            {"group": "Claude 和 GPT 模型", "label": "周限额", "used_percent": 0, "remaining_percent": 100, "reset_at": None, "shows_quota_available": True},
         ],
     },
     {

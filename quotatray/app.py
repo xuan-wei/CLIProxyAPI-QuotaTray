@@ -89,7 +89,8 @@ class TrayApp:
 
         icon = app_icon()
         qapp.setWindowIcon(icon)
-        self.tray = QSystemTrayIcon(icon, qapp)
+        from .tray_icon import tray_icon
+        self.tray = QSystemTrayIcon(tray_icon(), qapp)
         self.tray.setToolTip(APP_NAME)
         self.tray.activated.connect(self._on_tray_activated)
 

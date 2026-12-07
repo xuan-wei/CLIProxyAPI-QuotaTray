@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 from ..config import Settings
 from ..viewmodel import QuotaViewModel
 from .rows import AccountRow
-from .styles import PANEL_QSS
+from .styles import panel_qss
+from .icons import configure_button
 
 # Clicking the tray icon while the panel is open deactivates (hides) the panel
 # and then delivers the click; ignore "show" requests this soon after a hide.
@@ -40,7 +41,7 @@ class QuotaPanel(QWidget):
         self._hidden_at = 0.0
         self.setObjectName("QuotaPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(PANEL_QSS)
+        self.setStyleSheet(panel_qss())
         self.resize(settings.panel_width, settings.panel_height)
         self.setMinimumSize(280, 240)
 
@@ -63,16 +64,13 @@ class QuotaPanel(QWidget):
         header.addLayout(titles, 1)
 
         self._refresh_btn = QToolButton()
-        self._refresh_btn.setText("↻")
-        self._refresh_btn.setToolTip("强制刷新全部")
-        self._refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        configure_button(self._refresh_btn, "refresh", "强制刷新全部")
         self._refresh_btn.clicked.connect(lambda: vm.refresh(force=True))
         header.addWidget(self._refresh_btn)
 
         settings_btn = QToolButton()
-        settings_btn.setText("⚙")
-        settings_btn.setToolTip("设置")
-        settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        configure_button(settings_btn, "settings", "设置")
+        self._settings_btn = settings_btn
         settings_btn.clicked.connect(self.settings_requested.emit)
         header.addWidget(settings_btn)
         root.addLayout(header)
@@ -82,7 +80,9 @@ class QuotaPanel(QWidget):
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._container = QWidget()
+        self._container.setObjectName("AccountList")
         self._list = QVBoxLayout(self._container)
+        self._list.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinAndMaxSize)
         self._list.setContentsMargins(0, 0, 4, 0)
         self._list.setSpacing(10)
         self._list.addStretch(1)
@@ -110,6 +110,9 @@ class QuotaPanel(QWidget):
     # -- content -------------------------------------------------------------
 
     def rebuild(self) -> None:
+        self.setStyleSheet(panel_qss())
+        configure_button(self._refresh_btn, "refresh", "强制刷新全部")
+        configure_button(self._settings_btn, "settings", "设置")
         self._title.setText(self.vm.site_name)
         while self._list.count() > 1:  # keep trailing stretch
             item = self._list.takeAt(0)

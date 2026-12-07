@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 import httpx
 
+from . import antigravity
 from .plan_labels import codex_plan_label
 
 CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
@@ -44,25 +45,16 @@ CLAUDE_USAGE_WINDOW_KEYS = [
 ]
 
 ANTIGRAVITY_QUOTA_URLS = [
-    "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
-    "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
+    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
 ]
+ANTIGRAVITY_CODE_ASSIST_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
 ANTIGRAVITY_REQUEST_HEADERS = {
     "Authorization": "Bearer $TOKEN$",
     "Content-Type": "application/json",
-    "User-Agent": "antigravity/1.11.5 windows/amd64",
+    "User-Agent": "antigravity/hub/2.23.0 darwin/arm64",
 }
-ANTIGRAVITY_QUOTA_GROUPS = [
-    {"id": "claude-gpt", "label": "Claude/GPT", "identifiers": ["claude-sonnet-4-6", "claude-opus-4-6-thinking", "gpt-oss-120b-medium"]},
-    {"id": "gemini-3-pro", "label": "Gemini 3 Pro", "identifiers": ["gemini-3-pro-high", "gemini-3-pro-low"]},
-    {"id": "gemini-3-1-pro-series", "label": "Gemini 3.1 Pro Series", "identifiers": ["gemini-3.1-pro-high", "gemini-3.1-pro-low"]},
-    {"id": "gemini-2-5-flash", "label": "Gemini 2.5 Flash", "identifiers": ["gemini-2.5-flash", "gemini-2.5-flash-thinking"]},
-    {"id": "gemini-2-5-flash-lite", "label": "Gemini 2.5 Flash Lite", "identifiers": ["gemini-2.5-flash-lite"]},
-    {"id": "gemini-2-5-cu", "label": "Gemini 2.5 CU", "identifiers": ["rev19-uic3-1p"]},
-    {"id": "gemini-3-flash", "label": "Gemini 3 Flash", "identifiers": ["gemini-3-flash"]},
-    {"id": "gemini-image", "label": "gemini-3.1-flash-image", "identifiers": ["gemini-3.1-flash-image"]},
-]
 
 GEMINI_CLI_QUOTA_URL = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota"
 GEMINI_CLI_CODE_ASSIST_URL = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
@@ -80,8 +72,6 @@ KIMI_USAGE_URL = "https://api.kimi.com/coding/v1/usages"
 KIMI_REQUEST_HEADERS = {
     "Authorization": "Bearer $TOKEN$",
 }
-
-DEFAULT_ANTIGRAVITY_PROJECT_ID = "bamboo-precept-lgxtn"
 
 
 def _first(*values):
@@ -490,101 +480,69 @@ class QuotaFetcher:
             "extra": extra,
         }
 
+    async def _fetch_antigravity_plan(self, client: httpx.AsyncClient, auth_index: str) -> str | None:
+        try:
+            result = await self._api_call(
+                client, auth_index, "POST", ANTIGRAVITY_CODE_ASSIST_URL,
+                dict(ANTIGRAVITY_REQUEST_HEADERS),
+                data=json.dumps({"metadata": {"ideType": "ANTIGRAVITY"}}),
+            )
+            if 200 <= result.get("status_code", 0) < 300:
+                return antigravity.parse_plan(antigravity.unwrap_body(
+                    result.get("body") or result.get("bodyText"),
+                ))
+        except Exception:
+            pass  # Subscription lookup must not discard usable quotas.
+        return None
+
     async def _fetch_antigravity_quota(self, client: httpx.AsyncClient, f: dict) -> dict:
         auth_index = f.get("auth_index") or f.get("authIndex", "")
-        headers = dict(ANTIGRAVITY_REQUEST_HEADERS)
+        project_id = antigravity.project_id(f)
+        if project_id is None:
+            text = await self._download_auth_file_text(client, f.get("name", ""))
+            project_id = antigravity.project_id(_parse_json_or_obj(text))
+        if project_id is None:
+            return self._error_result("antigravity", f, "Missing project ID")
 
-        project_id = DEFAULT_ANTIGRAVITY_PROJECT_ID
-        text = await self._download_auth_file_text(client, f.get("name", ""))
-        if text:
-            parsed = _parse_json_or_obj(text)
-            if parsed:
-                project_id = (
-                    parsed.get("project_id") or parsed.get("projectId")
-                    or (parsed.get("installed") or {}).get("project_id")
-                    or (parsed.get("installed") or {}).get("projectId")
-                    or (parsed.get("web") or {}).get("project_id")
-                    or (parsed.get("web") or {}).get("projectId")
-                    or project_id
-                )
+        account = f.get("account") or f.get("email") or f.get("label") or f.get("name", "")
 
-        last_error = None
-        for url in ANTIGRAVITY_QUOTA_URLS:
-            try:
-                result = await self._api_call(
-                    client, auth_index, "POST", url, headers,
-                    data=json.dumps({"project": project_id}),
-                )
-            except Exception as e:
-                last_error = str(e)
-                continue
-
-            sc = result.get("status_code", 0)
-            if sc < 200 or sc >= 300:
-                last_error = f"HTTP {sc}"
-                continue
-
-            body = _parse_json_or_obj(result.get("body") or result.get("bodyText"))
-            if not body:
-                if isinstance(result.get("body"), str):
-                    body = _parse_json_or_obj(result["body"])
-            if body and "models" not in body:
-                nested = _parse_json_or_obj(body.get("body"))
-                if nested:
-                    body = nested
-
-            models = body.get("models") if body else None
-            if not models or not isinstance(models, dict):
-                last_error = "Empty models"
-                continue
-
-            groups = []
-            for gdef in ANTIGRAVITY_QUOTA_GROUPS:
-                min_fraction = None
-                reset_time = None
-                matched = False
-                for ident in gdef["identifiers"]:
-                    model = models.get(ident)
-                    if not model:
-                        for mk, mv in models.items():
-                            dn = (mv.get("displayName") or "") if isinstance(mv, dict) else ""
-                            if dn.lower() == ident.lower() or mk.lower() == ident.lower():
-                                model = mv
-                                break
-                    if not model or not isinstance(model, dict):
+        async def fetch_windows():
+            windows = []
+            last_error = "Empty quota summary"
+            for url in ANTIGRAVITY_QUOTA_URLS:
+                try:
+                    result = await self._api_call(
+                        client, auth_index, "POST", url, dict(ANTIGRAVITY_REQUEST_HEADERS),
+                        data=json.dumps({"project": project_id}),
+                    )
+                    sc = result.get("status_code", 0)
+                    if sc < 200 or sc >= 300:
+                        last_error = f"HTTP {sc}"
                         continue
-                    qi = model.get("quotaInfo") or model.get("quota_info") or {}
-                    frac = _num(_first(qi.get("remainingFraction"), qi.get("remaining_fraction"), qi.get("remaining")))
-                    rt = qi.get("resetTime") or qi.get("reset_time")
-                    if frac is not None:
-                        matched = True
-                        if min_fraction is None or frac < min_fraction:
-                            min_fraction = frac
-                    if rt and not reset_time:
-                        reset_time = rt
-                        if frac is None:
-                            matched = True
-                            min_fraction = 0
+                    body = antigravity.unwrap_body(result.get("body") or result.get("bodyText"))
+                    incoming = antigravity.parse_windows(body, account)
+                    windows = antigravity.merge_windows(windows, incoming)
+                    # Daily hosts may return only Claude/GPT; retain their real
+                    # buckets while trying subsequent hosts for Gemini.
+                    if antigravity.has_gemini(windows):
+                        break
+                except Exception as e:
+                    last_error = str(e)
+            return windows, last_error
 
-                if matched:
-                    remaining_pct = round(min_fraction * 100, 1) if min_fraction is not None else 0
-                    groups.append({
-                        "label": gdef["label"],
-                        "used_percent": round(100 - remaining_pct, 1),
-                        "remaining_percent": remaining_pct,
-                        "reset_at": _format_reset_time(reset_time),
-                    })
-
-            return {
-                "provider": "antigravity",
-                "account": f.get("account") or f.get("email") or f.get("label") or f.get("name", ""),
-                "plan": "Cloud Code",
-                "disabled": self._is_disabled(f),
-                "status": "success",
-                "windows": groups,
-            }
-
-        return self._error_result("antigravity", f, last_error or "All URLs failed")
+        (windows, last_error), plan = await asyncio.gather(
+            fetch_windows(), self._fetch_antigravity_plan(client, auth_index),
+        )
+        if not windows:
+            return self._error_result("antigravity", f, last_error)
+        return {
+            "provider": "antigravity",
+            "account": account,
+            "plan": plan,
+            "disabled": self._is_disabled(f),
+            "status": "success",
+            "windows": windows,
+        }
 
     async def _fetch_gemini_cli_quota(self, client: httpx.AsyncClient, f: dict) -> dict:
         auth_index = f.get("auth_index") or f.get("authIndex", "")

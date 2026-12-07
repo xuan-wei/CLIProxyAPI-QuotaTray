@@ -47,6 +47,8 @@ class QuotaWindow:
     remaining_percent: Optional[float] = None
     reset_at: Optional[str] = None
     detail: Optional[str] = None
+    group: Optional[str] = None
+    shows_quota_available: bool = False
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "QuotaWindow":
@@ -56,6 +58,8 @@ class QuotaWindow:
             remaining_percent=d.get("remaining_percent"),
             reset_at=d.get("reset_at"),
             detail=d.get("detail"),
+            group=d.get("group"),
+            shows_quota_available=d.get("shows_quota_available") is True,
         )
 
     @property

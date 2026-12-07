@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import QuotaItem, QuotaWindow
-from .styles import STATUS_COLORS, progress_qss, provider_badge_qss
+from .styles import progress_qss
+from .icons import configure_button
 
 
 class WindowRow(QWidget):
@@ -40,7 +41,7 @@ class WindowRow(QWidget):
             detail = QLabel(window.detail)
             detail.setObjectName("Muted")
             top.addWidget(detail)
-        value = QLabel("—" if window.remaining_percent is None else f"{window.remaining_percent:.0f}%")
+        value = QLabel("额度可用" if window.shows_quota_available else ("—" if window.remaining_percent is None else f"{window.remaining_percent:.0f}%"))
         value.setStyleSheet("font-weight: 600;")
         value.setToolTip({"ok": "余量充足", "warn": "注意余量", "low": "余量偏低", "unknown": "暂无数据"}[window.status])
         top.addWidget(value)
@@ -75,14 +76,15 @@ class AccountRow(QFrame):
     def __init__(self, item: QuotaItem, parent: QWidget | None = None):
         super().__init__(parent)
         self.item = item
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.setObjectName("AccountRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_menu)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(6)
 
         heading = QHBoxLayout()
         name = QLabel(item.account or item.name or "(unnamed)")
@@ -94,10 +96,8 @@ class AccountRow(QFrame):
         heading.addWidget(name, 1)
 
         refresh = QToolButton()
-        refresh.setText("↻")
-        refresh.setToolTip("刷新此账号")
+        configure_button(refresh, "refresh", "刷新此账号")
         refresh.setAutoRaise(True)
-        refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         refresh.clicked.connect(lambda: self.refresh_requested.emit(item.key))
         heading.addWidget(refresh)
         layout.addLayout(heading)
@@ -105,7 +105,7 @@ class AccountRow(QFrame):
         metadata = QHBoxLayout()
         metadata.setSpacing(6)
         badge = QLabel(item.provider_name)
-        badge.setStyleSheet(provider_badge_qss(item.provider))
+        badge.setObjectName("ProviderBadge")
         metadata.addWidget(badge)
         if item.plan:
             plan = QLabel(str(item.plan))
@@ -126,7 +126,15 @@ class AccountRow(QFrame):
             none = QLabel("没有额度窗口数据")
             none.setObjectName("Muted")
             layout.addWidget(none)
+        last_group = None
         for w in item.windows:
+            if w.group and w.group != last_group:
+                heading = QLabel(w.group)
+                heading.setTextFormat(Qt.TextFormat.PlainText)
+                heading.setObjectName("GroupTitle")
+                heading.setWordWrap(True)
+                layout.addWidget(heading)
+            last_group = w.group
             layout.addWidget(WindowRow(w))
 
         if item.extra:
