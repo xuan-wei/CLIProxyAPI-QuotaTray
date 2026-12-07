@@ -45,8 +45,9 @@ class QuotaPanel(QWidget):
         self.setMinimumSize(280, 240)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 4)
-        root.setSpacing(6)
+        root.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
+        root.setContentsMargins(12, 12, 12, 6)
+        root.setSpacing(10)
 
         # Header: site name + status on the left, actions on the right.
         header = QHBoxLayout()
@@ -83,7 +84,7 @@ class QuotaPanel(QWidget):
         self._container = QWidget()
         self._list = QVBoxLayout(self._container)
         self._list.setContentsMargins(0, 0, 4, 0)
-        self._list.setSpacing(6)
+        self._list.setSpacing(10)
         self._list.addStretch(1)
         self._scroll.setWidget(self._container)
         root.addWidget(self._scroll, 1)

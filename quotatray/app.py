@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import logging
 import logging.handlers
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,7 @@ def parse_args(argv):
     p = argparse.ArgumentParser(prog="quotatray")
     p.add_argument("--demo", action="store_true", help="use canned data instead of CLIProxyAPI")
     p.add_argument("--smoke", nargs="?", const="", metavar="PNG", help="headless self-check; optional screenshot path")
+    p.add_argument("--visual-check", metavar="DIR", help="exercise demo widgets, save screenshot set, and exit")
     p.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return p.parse_args(argv)
 
@@ -122,6 +124,8 @@ class TrayApp:
     # -- startup ---------------------------------------------------------------
 
     def _after_start(self) -> None:
+        if self.demo and not self.smoke:
+            self.panel.show_near(self.tray.geometry())
         site = self.settings.current_site()
         if site is None or not self.secrets.has_key(site.id):
             self.open_settings()
@@ -172,8 +176,8 @@ class TrayApp:
     def _sync_startup_action(self) -> None:
         from .system import startup
 
-        self.startup_action.setEnabled(startup.is_supported())
-        self.startup_action.setChecked(startup.is_enabled())
+        self.startup_action.setEnabled(startup.is_supported() and not self.demo)
+        self.startup_action.setChecked(startup.is_enabled() if not self.demo else False)
 
     def _open_log_dir(self) -> None:
         from PySide6.QtCore import QUrl
@@ -188,8 +192,8 @@ class TrayApp:
         from PySide6.QtWidgets import QSystemTrayIcon
 
         log.info("alert: %s — %s", title, body)
-        if self.smoke:
-            # Shell_NotifyIcon blocks for seconds on headless CI runners (no taskbar).
+        if self.smoke or self.demo:
+            # Previews must not display real account notifications.
             return
         # Deferred so a slow/blocked toast can never hold up the panel update
         # that follows the alert in the same result handler.
@@ -281,24 +285,36 @@ def main(argv=None) -> int:
     qapp.setQuitOnLastWindowClosed(False)
 
     smoke = args.smoke is not None
-    lock = QLockFile(str(config_dir() / "quotatray.lock"))
-    if not smoke and not lock.tryLock(100):
+    preview = args.demo or smoke or bool(args.visual_check)
+    lock = QLockFile(str(config_dir() / ("quotatray-preview.lock" if preview else "quotatray.lock")))
+    if not (smoke or args.visual_check) and not lock.tryLock(100):
         QMessageBox.information(None, APP_NAME, f"{APP_NAME} 已经在运行（托盘区）。")
         return 0
 
-    if not smoke and not QSystemTrayIcon.isSystemTrayAvailable():
+    if not (smoke or args.visual_check) and not QSystemTrayIcon.isSystemTrayAvailable():
         QMessageBox.critical(None, APP_NAME, "当前系统没有可用的系统托盘，无法运行。")
         return 1
 
-    if smoke:
-        # Never touch the real config in CI.
-        settings = Settings(path=config_dir() / "smoke-config.json")
+    # Keep the TemporaryDirectory alive for the entire preview session. A demo
+    # must never load production sites or replace a real site's saved secret.
+    preview_dir = None
+    if preview:
+        preview_dir = tempfile.TemporaryDirectory(prefix="quotatray-preview-")
+        settings = Settings(path=Path(preview_dir.name) / "config.json", alert_enabled=False)
     else:
         settings = Settings.load()
-    secrets = SecretStore(settings)
+    if preview and not smoke:
+        from .demo import MemoryKeyring
+        secrets = SecretStore(settings, keyring_module=MemoryKeyring())
+        secrets._backend_name = "Demo memory (no saved credentials)"
+    else:
+        secrets = SecretStore(settings)
     log.info("config: %s | log: %s | secrets backend: %s", settings.path, log_path, secrets.backend_name)
 
-    app = TrayApp(qapp, settings, secrets, demo=args.demo or smoke, smoke=smoke)
+    app = TrayApp(qapp, settings, secrets, demo=preview, smoke=smoke or bool(args.visual_check))
+    if args.visual_check:
+        from .visual_check import run_visual_check
+        return run_visual_check(qapp, app, args.visual_check)
     if smoke:
         return _run_smoke(qapp, app, args.smoke)
     return qapp.exec()

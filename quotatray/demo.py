@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 _SAMPLE = [
     {
@@ -90,6 +90,22 @@ _SAMPLE = [
 ]
 
 
+class MemoryKeyring:
+    """Preview-only credential backend: never touches Keychain or files."""
+
+    def __init__(self):
+        self.values = {}
+
+    def get_password(self, service, username):
+        return self.values.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.values[(service, username)] = password
+
+    def delete_password(self, service, username):
+        self.values.pop((service, username), None)
+
+
 class DemoFetcher:
     def __init__(self, delay: float = 0.2):
         self._delay = delay
@@ -97,9 +113,13 @@ class DemoFetcher:
     async def _result(self):
         await asyncio.sleep(self._delay)
         quotas = copy.deepcopy(_SAMPLE)
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
         for q in quotas:
-            q["fetched_at"] = now
+            q["fetched_at"] = now.isoformat()
+            for window in q.get("windows", []):
+                if window.get("reset_at"):
+                    hours = 3 if "5小时" in window["label"] else 72
+                    window["reset_at"] = (now + timedelta(hours=hours)).isoformat()
         return {"quotas": quotas}
 
     async def fetch_all(self):

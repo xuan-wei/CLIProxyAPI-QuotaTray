@@ -43,6 +43,13 @@ jobs:
           if (-not (Test-Path smoke.png)) { throw "smoke screenshot was not produced" }
           Get-Item .\dist\QuotaTray.exe | Format-List Name, Length
 
+      - name: Capture demo layout screenshots
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath .\dist\QuotaTray.exe -ArgumentList "--visual-check","visual-review" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "visual check failed with exit code $($p.ExitCode)" }
+          if (-not (Test-Path visual-review/settings.png)) { throw "visual screenshots missing" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: QuotaTray-windows-x64
@@ -50,6 +57,7 @@ jobs:
             dist/QuotaTray.exe
             smoke.png
             smoke-quotatray.log
+            visual-review/*.png
           if-no-files-found: error
 
       - name: Publish release (tags only)

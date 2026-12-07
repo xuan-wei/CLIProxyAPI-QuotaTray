@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -31,13 +33,16 @@ class WindowRow(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         label = QLabel(window.label)
         label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        label.setWordWrap(True)
+        label.setMinimumWidth(0)
         top.addWidget(label)
         if window.detail:
             detail = QLabel(window.detail)
             detail.setObjectName("Muted")
             top.addWidget(detail)
         value = QLabel("—" if window.remaining_percent is None else f"{window.remaining_percent:.0f}%")
-        value.setStyleSheet(f"font-weight: 600; color: {STATUS_COLORS[window.status]};")
+        value.setStyleSheet("font-weight: 600;")
+        value.setToolTip({"ok": "余量充足", "warn": "注意余量", "low": "余量偏低", "unknown": "暂无数据"}[window.status])
         top.addWidget(value)
         layout.addLayout(top)
 
@@ -50,8 +55,15 @@ class WindowRow(QWidget):
         layout.addWidget(bar)
 
         if window.reset_at:
-            reset = QLabel(f"重置: {window.reset_at}")
+            try:
+                reset_time = datetime.fromisoformat(window.reset_at.replace(" UTC", "+00:00").replace("Z", "+00:00"))
+                reset_text = reset_time.astimezone().strftime("%m-%d %H:%M")
+            except (ValueError, TypeError):
+                reset_text = window.reset_at
+            reset = QLabel(f"重置时间  {reset_text}")
             reset.setObjectName("Muted")
+            reset.setWordWrap(True)
+            reset.setToolTip(window.reset_at)
             layout.addWidget(reset)
 
 
@@ -72,22 +84,14 @@ class AccountRow(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(4)
 
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        badge = QLabel(item.provider_name)
-        badge.setStyleSheet(provider_badge_qss(item.provider))
-        head.addWidget(badge)
-
+        heading = QHBoxLayout()
         name = QLabel(item.account or item.name or "(unnamed)")
         name.setObjectName("AccountName")
+        name.setMinimumWidth(0)
+        name.setWordWrap(True)
+        name.setTextFormat(Qt.TextFormat.PlainText)
         name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        head.addWidget(name)
-
-        if item.plan:
-            plan = QLabel(str(item.plan))
-            plan.setObjectName("PlanBadge")
-            plan.setToolTip("套餐")
-            head.addWidget(plan)
+        heading.addWidget(name, 1)
 
         refresh = QToolButton()
         refresh.setText("↻")
@@ -95,8 +99,21 @@ class AccountRow(QFrame):
         refresh.setAutoRaise(True)
         refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         refresh.clicked.connect(lambda: self.refresh_requested.emit(item.key))
-        head.addWidget(refresh)
-        layout.addLayout(head)
+        heading.addWidget(refresh)
+        layout.addLayout(heading)
+
+        metadata = QHBoxLayout()
+        metadata.setSpacing(6)
+        badge = QLabel(item.provider_name)
+        badge.setStyleSheet(provider_badge_qss(item.provider))
+        metadata.addWidget(badge)
+        if item.plan:
+            plan = QLabel(str(item.plan))
+            plan.setObjectName("PlanBadge")
+            plan.setToolTip("套餐")
+            metadata.addWidget(plan)
+        metadata.addStretch(1)
+        layout.addLayout(metadata)
 
         if item.is_error:
             err = QLabel(f"错误: {item.error or 'unknown'}")

@@ -83,6 +83,9 @@ class SiteDialog(QDialog):
         test_row = QHBoxLayout()
         self.test_btn = QPushButton("测试连接")
         self.test_btn.clicked.connect(self._test)
+        if secrets.backend_name.startswith("Demo memory"):
+            self.test_btn.setEnabled(False)
+            self.test_btn.setToolTip("Demo 使用模拟数据，不连接真实服务")
         self.test_label = QLabel("")
         self.test_label.setWordWrap(True)
         test_row.addWidget(self.test_btn)
@@ -200,7 +203,7 @@ class SettingsDialog(QDialog):
         form.addRow("提醒阈值（剩余）", self.threshold_spin)
 
         self.startup_check = QCheckBox("开机自动启动")
-        if startup.is_supported():
+        if startup.is_supported() and not secrets.backend_name.startswith("Demo memory"):
             self.startup_check.setChecked(startup.is_enabled())
         else:
             self.startup_check.setEnabled(False)
@@ -304,7 +307,7 @@ class SettingsDialog(QDialog):
         self.settings.refresh_interval_minutes = self.interval_spin.value()
         self.settings.alert_enabled = self.alert_check.isChecked()
         self.settings.alert_threshold = self.threshold_spin.value()
-        if startup.is_supported():
+        if startup.is_supported() and self.startup_check.isEnabled():
             if not startup.set_enabled(self.startup_check.isChecked()):
                 QMessageBox.warning(self, "开机启动", "写入注册表失败，请查看日志。")
         self.settings.save()
